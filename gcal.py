@@ -7,11 +7,14 @@ Creates token.json (access + refresh token). Never commit either file.
 Install: pip install google-auth-oauthlib httpx
 """
 import os, httpx
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
+
+tz = ZoneInfo("Europe/Dublin")
 
 try: 
     # Rights we ask for: see and edit events (this text is shown on Google's consent screen)
@@ -27,7 +30,24 @@ try:
         # access_type=offline asks for a refresh token, prompt=consent forces the consent screen
         # (otherwise Google may not send the refresh token a second time).
         return flow.run_local_server(port=0, access_type="offline", prompt="consent")
- 
+    
+    def overlaps(a_start, a_end, b_start, b_end):
+        return a_start < b_end and b_start < a_end
+
+    def free_slots(day_start, day_end, duration, busy):
+        slots = []        
+        start = day_start
+        while start + duration <= day_end:
+            end = start + duration
+            is_free = True
+            for busy_start, busy_end in busy:
+                if overlaps(start, end, busy_start, busy_end) == True:
+                    is_free = False
+            if is_free:
+                slots.append(start)
+            start += timedelta(minutes=15)
+        return slots
+
  
     # 1. Try to reuse tokens from the previous run
     creds = None
@@ -58,19 +78,32 @@ try:
         headers={"Authorization": f"Bearer {creds.token}"},
         params={
             "timeMin": datetime.now(timezone.utc).isoformat(),  # only upcoming events
-            "maxResults": 5,
             "singleEvents": "true",
             "orderBy": "startTime",
         },
         timeout=10,
     )
     r.raise_for_status()
- 
+
     events = r.json().get("items", [])
     if not events:
         print("Login works, but there are no upcoming events. Create one in the calendar.")
+    busy = []
     for ev in events:
-        print(ev["start"].get("dateTime") or ev["start"].get("date"), ev.get("summary"))
+        daTis = datetime.fromisoformat(ev["start"].get("dateTime"))
+        daTie = datetime.fromisoformat(ev["end"].get("dateTime"))
+        print(f"Start at {daTis.astimezone(timezone.utc)}, end at {daTie.astimezone(timezone.utc)} {ev.get("summary")}")            
+        busy.append((daTis, daTie))
+        
+    day_start = datetime(2026, 12, 26, 9, 0, tzinfo=tz)
+    day_end = datetime(2026, 12, 26, 18, 0, tzinfo=tz)
+    duration = timedelta(minutes = 45)
+    slotes = free_slots(day_start, day_end, duration, busy)
+    times = [s.strftime("%H:%M") for s in slotes]
+    print(f"Free slots are:\n {times}")
+
+
+
 except KeyboardInterrupt:
     print("Script stopped Ctrl^C")
  
