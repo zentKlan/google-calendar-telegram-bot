@@ -14,14 +14,13 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 
-tz = ZoneInfo("Europe/Dublin")
 
 try: 
     # Rights we ask for: see and edit events (this text is shown on Google's consent screen)
     SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
     TOKEN_FILE = "token.json"
- 
-
+    tz = ZoneInfo("Europe/Dublin")
+    url = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 
     def login_in_browser():
         """Full OAuth flow: opens the browser, the user clicks Allow, we get the tokens."""
@@ -47,62 +46,74 @@ try:
                 slots.append(start)
             start += timedelta(minutes=15)
         return slots
-
- 
-    # 1. Try to reuse tokens from the previous run
-    creds = None
-    if os.path.exists(TOKEN_FILE):
-        creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
- 
-    # 2. Access token lives about an hour: renew it silently with the refresh token
-    if creds and creds.expired and creds.refresh_token:
-        try:
-            creds.refresh(Request())
-        except RefreshError:
-            # The user revoked access (or the refresh token expired): ask again
-            print("Access was revoked or expired, logging in again...")
+    
+    def getToken():
+        # 1. Try to reuse tokens from the previous run
+        creds = None
+        if os.path.exists(TOKEN_FILE):
+            creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES)
+        # 2. Access token lives about an hour: renew it silently with the refresh token
+        if creds and creds.expired and creds.refresh_token:
+            try:
+                creds.refresh(Request())
+            except RefreshError:
+                # The user revoked access (or the refresh token expired): ask again
+                print("Access was revoked or expired, logging in again...")
+                creds = login_in_browser()
+        # 3. No tokens at all (first run): full login in the browser
+        elif not creds or not creds.valid:
             creds = login_in_browser()
- 
-    # 3. No tokens at all (first run): full login in the browser
-    elif not creds or not creds.valid:
-        creds = login_in_browser()
- 
-    # Save the tokens, readable only by the owner. This file is as secret as a password.
-    with open(TOKEN_FILE, "w") as f:
-        f.write(creds.to_json())
-    os.chmod(TOKEN_FILE, 0o600)
- 
-    # 4. First real API request: the token goes into the Authorization header
-    r = httpx.get(
-        "https://www.googleapis.com/calendar/v3/calendars/primary/events",
-        headers={"Authorization": f"Bearer {creds.token}"},
-        params={
-            "timeMin": datetime.now(timezone.utc).isoformat(),  # only upcoming events
-            "singleEvents": "true",
-            "orderBy": "startTime",
-        },
-        timeout=10,
-    )
-    r.raise_for_status()
+        # Save the tokens, readable only by the owner. This file is as secret as a password.
+        with open(TOKEN_FILE, "w") as f:
+            f.write(creds.to_json())
+        os.chmod(TOKEN_FILE, 0o600)
+        # 4. First real API request: the token goes into the Authorization header         
+        r = httpx.get(
+            url,
+            headers={"Authorization": f"Bearer {creds.token}"},
+            params={
+                "timeMin": datetime.now(timezone.utc).isoformat(),  # only upcoming events
+                "singleEvents": "true",
+                "orderBy": "startTime",
+            },
+            timeout=10,
+        )
+        r.raise_for_status()
+        return r.json().get("items", []), creds    
+    
+    def findEvents():
+        events, creds = getToken()
+        if not events:
+            print("Login works, but there are no upcoming events. Create one in the calendar.")
+        busy = []
+        for ev in events:
+            daTis = datetime.fromisoformat(ev["start"].get("dateTime"))
+            daTie = datetime.fromisoformat(ev["end"].get("dateTime"))
+            print(f"Start at {daTis.astimezone(timezone.utc)}, end at {daTie.astimezone(timezone.utc)} {ev.get("summary")}")            
+            busy.append((daTis, daTie))
+        return busy
 
-    events = r.json().get("items", [])
-    if not events:
-        print("Login works, but there are no upcoming events. Create one in the calendar.")
-    busy = []
-    for ev in events:
-        daTis = datetime.fromisoformat(ev["start"].get("dateTime"))
-        daTie = datetime.fromisoformat(ev["end"].get("dateTime"))
-        print(f"Start at {daTis.astimezone(timezone.utc)}, end at {daTie.astimezone(timezone.utc)} {ev.get("summary")}")            
-        busy.append((daTis, daTie))
-        
-    day_start = datetime(2026, 12, 26, 9, 0, tzinfo=tz)
-    day_end = datetime(2026, 12, 26, 18, 0, tzinfo=tz)
-    duration = timedelta(minutes = 45)
-    slotes = free_slots(day_start, day_end, duration, busy)
-    times = [s.strftime("%H:%M") for s in slotes]
-    print(f"Free slots are:\n {times}")
+    def fillSlot(day_start, day_end, duration):
+        busy = findEvents()                        
+        slots = free_slots(day_start, day_end, duration, busy)
+        times = [s.strftime("%H:%M") for s in slots]
+        print("Free slots are:")
+        for i, s in enumerate(slots):
+            print(i, s.strftime("%H:%M"))
+        choice = int(input("Enter the number of the slot: "))    
+        start = slots[choice]
+        end = start + duration
+        body = {
+            "summary":"rec like now",
+            "start": {"dateTime": start.isoformat()},
+            "end": {"dateTime": end.isoformat()},
+        }
+        event, creds = getToken()
+        r = httpx.post(url, headers={"Authorization": f"Bearer {creds.token}"}, json=body, timeout=10)
+        r.raise_for_status()
+        print(f"Event on {start} was created")    
 
-
+    fillSlot(datetime(2026, 12, 27, 9, 0, tzinfo=tz), datetime(2026, 12, 27, 18, 0, tzinfo=tz), timedelta(minutes=45))
 
 except KeyboardInterrupt:
     print("Script stopped Ctrl^C")
