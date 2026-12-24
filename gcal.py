@@ -6,7 +6,7 @@ Creates token.json (access + refresh token). Never commit either file.
  
 Install: pip install google-auth-oauthlib httpx
 """
-import os, httpx
+import os, httpx, sqlite3
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 from google.auth.exceptions import RefreshError
@@ -21,6 +21,16 @@ try:
     TOKEN_FILE = "token.json"
     tz = ZoneInfo("Europe/Dublin")
     url = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+    db = sqlite3.connect("events.db")
+    db.execute("""
+            CREATE TABLE IF NOT EXISTS history (
+            id INTEGER PRIMARY KEY,
+            eventName TEXT NOT NULL UNIQUE,
+            durationMin INTEGER NOT NULL,
+            date TEXT NOT NULL
+            )
+            """
+            )
 
     def login_in_browser():
         """Full OAuth flow: opens the browser, the user clicks Allow, we get the tokens."""
@@ -67,10 +77,15 @@ try:
         with open(TOKEN_FILE, "w") as f:
             f.write(creds.to_json())
         os.chmod(TOKEN_FILE, 0o600)
-        # 4. First real API request: the token goes into the Authorization header         
+        return creds
+
+               
+    
+    def findEvents():
+         # 4. First real API request: the token goes into the Authorization header         
         r = httpx.get(
             url,
-            headers={"Authorization": f"Bearer {creds.token}"},
+            headers={"Authorization": f"Bearer {getToken().token}"},
             params={
                 "timeMin": datetime.now(timezone.utc).isoformat(),  # only upcoming events
                 "singleEvents": "true",
@@ -78,15 +93,14 @@ try:
             },
             timeout=10,
         )
-        r.raise_for_status()
-        return r.json().get("items", []), creds    
-    
-    def findEvents():
-        events, creds = getToken()
+        r.raise_for_status()        
+        events = r.json().get("items", [])
         if not events:
-            print("Login works, but there are no upcoming events. Create one in the calendar.")
+            print("Login works, but there are no upcoming events. Create one in the calendar.")            
         busy = []
         for ev in events:
+            if "dateTime" not in ev["start"]:
+                continue
             daTis = datetime.fromisoformat(ev["start"].get("dateTime"))
             daTie = datetime.fromisoformat(ev["end"].get("dateTime"))
             print(f"Start at {daTis.astimezone(timezone.utc)}, end at {daTie.astimezone(timezone.utc)} {ev.get("summary")}")            
@@ -94,26 +108,29 @@ try:
         return busy
 
     def fillSlot(day_start, day_end, duration):
-        busy = findEvents()                        
+        busy = findEvents()    
         slots = free_slots(day_start, day_end, duration, busy)
         times = [s.strftime("%H:%M") for s in slots]
         print("Free slots are:")
         for i, s in enumerate(slots):
             print(i, s.strftime("%H:%M"))
-        choice = int(input("Enter the number of the slot: "))    
+        choice = int(input("Enter the number of the slot: "))
+        summary = input("Name of the event you are adding: ")
         start = slots[choice]
-        end = start + duration
+        end = start + duration        
         body = {
-            "summary":"rec like now",
-            "start": {"dateTime": start.isoformat()},
-            "end": {"dateTime": end.isoformat()},
-        }
-        event, creds = getToken()
-        r = httpx.post(url, headers={"Authorization": f"Bearer {creds.token}"}, json=body, timeout=10)
+            "summary": summary,
+            "start": {"dateTime": start.astimezone(timezone.utc).isoformat()},
+            "end": {"dateTime": end.astimezone(timezone.utc).isoformat()},
+        }        
+        r = httpx.post(url, headers={"Authorization": f"Bearer {getToken().token}"}, json=body, timeout=10)
         r.raise_for_status()
         print(f"Event on {start} was created")    
-
-    fillSlot(datetime(2026, 12, 27, 9, 0, tzinfo=tz), datetime(2026, 12, 27, 18, 0, tzinfo=tz), timedelta(minutes=45))
+        with db:
+            db.execute(
+                    "INSERT OR IGNORE INTO history (eventName, durationMin, date) VALUES (?, ?, ?)", (summary, int(duration.total_seconds() // 60), start.isoformat())
+            )
+    fillSlot(datetime(2026, 12, 27, 9, 0, tzinfo=tz), datetime(2026, 12, 27, 18, 0, tzinfo=tz), timedelta(minutes=int(input("Enter the duration of the event in minutes: "))))
 
 except KeyboardInterrupt:
     print("Script stopped Ctrl^C")
